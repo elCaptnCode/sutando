@@ -370,6 +370,36 @@ def quarantine_generation(results_dir: Path, rfile: Path, generation: ResultIden
         unpin(results_dir, Path(rfile).stem, generation, log, keep=True)
 
 
+def _open_claim(path: Path) -> int:
+    if os.name != "nt":
+        return os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+
+    import _winapi
+    import msvcrt
+
+    # Keep the identity descriptor open across a rename, including on Windows.
+    share_read_write_delete = 0x7
+    open_reparse_point = 0x00200000
+    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, share_read_write_delete,
+                                0, _winapi.OPEN_EXISTING, open_reparse_point, 0)
+    try:
+        if _winapi.GetFileType(handle) != _winapi.FILE_TYPE_DISK:
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+    try:
+        info = os.fstat(fd)
+        if (not _stat.S_ISREG(info.st_mode)
+                or info.st_file_attributes & _stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _verify_fd(fd: int, generation: ResultIdentity) -> "tuple[bool, os.stat_result]":
     """The open file is `generation`: identity before and after hashing the
     same descriptor, so a producer rewriting the inode in place is caught."""
@@ -437,7 +467,7 @@ def _quarantine_generation(results_dir: Path, rfile: Path, generation: ResultIde
         except FileNotFoundError as e:
             raise _SourceGone(str(rfile)) from e
         try:
-            fd = os.open(claim, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = _open_claim(claim)
             try:
                 matches, _ = _verify_fd(fd, generation)
                 if matches:
@@ -574,7 +604,7 @@ def _recover_claim(results_dir: Path, claim: Path, log: Log, quiet: bool = False
     if c is None:
         return None
     try:
-        fd = os.open(claim, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = _open_claim(claim)
     except OSError:
         return None                                     # gone or unreadable: not ours to move
     try:

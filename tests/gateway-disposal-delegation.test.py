@@ -1332,5 +1332,33 @@ class BridgeDelegates(unittest.TestCase):
         self.assertEqual(pkg.read_text(), (REPO / "src" / "delivery" / "disposal.py").read_text())
 
 
+@unittest.skipUnless(os.name == "nt", "native Windows rename sharing")
+class WindowsClaimArchive(unittest.TestCase):
+    def test_both_copies_retire_the_read_bytes_without_overwriting_an_archive(self):
+        from ag2_sparrow import result_disposal as packaged
+        from ag2_sparrow.result_ready import identity_of as packaged_identity_of
+
+        body = b"first line\r\nsecond line\r\n"
+        for module, read in ((disposal, identity_of), (packaged, packaged_identity_of)):
+            with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as tmp:
+                results = Path(tmp)
+                archive = results / "archive"
+                archive.mkdir()
+                occupied = archive / "occupied.txt"
+                occupied.write_bytes(b"previous reply")
+                live = results / "task-a.txt"
+                live.write_bytes(body)
+                _, generation = read(live)
+                done = module.retire_generation(
+                    results, live, generation, lambda _: None, archive, [occupied.name, "next.txt"]
+                )
+                self.assertIs(done.outcome, module.Retirement.PLACED)
+                self.assertEqual(done.path, archive / "next.txt")
+                self.assertEqual(done.path.read_bytes(), body)
+                self.assertEqual(occupied.read_bytes(), b"previous reply")
+                self.assertFalse(live.exists())
+                self.assertEqual(module.find_claims(results), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
