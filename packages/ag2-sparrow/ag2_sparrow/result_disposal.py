@@ -172,14 +172,27 @@ class Retired(NamedTuple):
         return self.outcome in (Retirement.PLACED, Retirement.SOURCE_GONE)
 
 
+def _io_path(path: Path) -> Path:
+    # Keep extended-length spelling at I/O boundaries, not in the logical claim names.
+    if os.name != "nt":
+        return path
+    full = os.path.abspath(path)
+    if len(full.encode("utf-16-le", "surrogatepass")) < 520 or full.startswith(("\\\\?\\", "\\\\.\\")):
+        return path
+    if full.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + full[2:])
+    return Path("\\\\?\\" + full)
+
+
 # One no-replace transition for every move into or out of undelivered/; the
 # quarantine module owns it and names the two guarantees built on it.
-rename_noreplace = undelivered_quarantine.rename_noreplace
+def rename_noreplace(src: Path, dst: Path, log: Optional[Log] = None) -> None:
+    undelivered_quarantine.rename_noreplace(_io_path(src), _io_path(dst), log)
 
 
 def _move_into_quarantine(src: Path, dst: Path, log: Log) -> None:
     """The mover `place` uses for a body held under a private claim name."""
-    undelivered_quarantine.move_private(src, dst, log)
+    undelivered_quarantine.move_private(_io_path(src), _io_path(dst), log)
 
 
 def _place(src: Path, results_dir: Path, stem: str, log: Log) -> Path:
@@ -323,7 +336,7 @@ def owner_holds(claim: Path, now: Optional[float] = None) -> bool:
 
 def _same_file(a: Path, b: Path) -> bool:
     try:
-        sa, sb = os.stat(a), os.stat(b)
+        sa, sb = os.stat(_io_path(a)), os.stat(_io_path(b))
     except OSError:
         return False
     return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
@@ -380,7 +393,7 @@ def _open_claim(path: Path) -> int:
     # Keep the identity descriptor open across a rename, including on Windows.
     share_read_write_delete = 0x7
     open_reparse_point = 0x00200000
-    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, share_read_write_delete,
+    handle = _winapi.CreateFile(str(_io_path(path)), _winapi.GENERIC_READ, share_read_write_delete,
                                 0, _winapi.OPEN_EXISTING, open_reparse_point, 0)
     try:
         if _winapi.GetFileType(handle) != _winapi.FILE_TYPE_DISK:
@@ -443,7 +456,7 @@ def _undo_move(moved: Path, rfile: Path, claim: Path, log: Log, stem: str) -> Op
     except FileExistsError:
         pass
     try:
-        os.rename(moved, claim)
+        os.rename(_io_path(moved), _io_path(claim))
     except FileNotFoundError:
         return None
     log(f"result {stem}: the reply was rewritten after verification and its name was retaken; "
@@ -463,7 +476,7 @@ def _quarantine_generation(results_dir: Path, rfile: Path, generation: ResultIde
     undone = False
     try:
         try:
-            os.rename(rfile, claim)
+            os.rename(_io_path(rfile), _io_path(claim))
         except FileNotFoundError as e:
             raise _SourceGone(str(rfile)) from e
         try:
@@ -487,7 +500,7 @@ def _quarantine_generation(results_dir: Path, rfile: Path, generation: ResultIde
         restoring = claim.with_name(claim.name + _RESTORE)
         ACTIVE_CLAIMS.add(str(restoring))             # registered before it can be seen
         try:
-            os.rename(claim, restoring)               # the intent survives a crash
+            os.rename(_io_path(claim), _io_path(restoring))               # the intent survives a crash
             if put_back(restoring, rfile, log):
                 raise GenerationReplaced(str(rfile))
             kept = _place(restoring, results_dir, rfile.stem, log)

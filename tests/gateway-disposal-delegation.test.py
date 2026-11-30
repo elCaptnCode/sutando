@@ -1360,5 +1360,40 @@ class WindowsClaimArchive(unittest.TestCase):
                 self.assertEqual(module.find_claims(results), [])
 
 
+    def test_long_generated_claim_retires_with_same_public_paths(self):
+        from ag2_sparrow import result_disposal as packaged
+        from ag2_sparrow.result_ready import identity_of as packaged_identity_of
+
+        for module, read in ((disposal, identity_of), (packaged, packaged_identity_of)):
+            with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as tmp:
+                results = Path(tmp) / ("workspace-" + "x" * 103) / "results"
+                archive = results / "archive"
+                archive.mkdir(parents=True)
+                live = results / "task-a.txt"
+                target = archive / "result.txt"
+                self.assertLess(len(str(target)), 260)
+                live.write_bytes(b"owned result")
+                _, generation = read(live)
+                claim_paths = []
+                open_claim = module._open_claim
+
+                def observe(claim):
+                    claim_paths.append(claim)
+                    return open_claim(claim)
+
+                with unittest.mock.patch.object(module, "_open_claim", side_effect=observe):
+                    done = module.retire_generation(
+                        results, live, generation, lambda _: None, archive, [target.name]
+                    )
+                self.assertIs(done.outcome, module.Retirement.PLACED)
+                self.assertEqual(done.path, target)
+                self.assertEqual(target.read_bytes(), b"owned result")
+                self.assertFalse(live.exists())
+                self.assertEqual(module.find_claims(results), [])
+                self.assertEqual(len(claim_paths), 1)
+                self.assertGreaterEqual(len(str(claim_paths[0])), 260)
+                self.assertLessEqual(len(claim_paths[0].name), 255)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
